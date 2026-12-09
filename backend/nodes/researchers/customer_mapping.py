@@ -1,30 +1,32 @@
 """
-Customer Mapping Researcher - Analyzes consumer needs and trends using AIG client
+Customer Mapping Researcher - Analyzes consumer needs and trends using OpenAI.
 """
 import logging
-import os
 from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict
 
-from ...services.xai_aig_chat import XAIChatAIG
+from openai import AsyncOpenAI
+from pydantic import RootModel
+
 from ...classes.state import CustomerMappingResults
 
 logger = logging.getLogger(__name__)
+
+
+class CustomerMappingResponse(RootModel[CustomerMappingResults]):
+    """Structured response matching the workflow's customer mapping state."""
 
 
 class CustomerMappingResearcher:
     """Researcher specialized in customer mapping and consumer needs analysis"""
     
     def __init__(self):
-        llm = XAIChatAIG()
-        # Create structured LLM for CustomerMappingResults using our custom XAI AIG chat
-        self.structured_llm = llm.with_structured_output(CustomerMappingResults, search_parameters={"search_mode": "on"})
-        logger.info("AIG structured chat client initialized for customer mapping")
+        self.client = AsyncOpenAI(base_url="https://api.openai.com/v1", timeout=90)
         self.analyst_type = "customer_mapping_analyst"
     
     async def research_customer_mapping(self, state: Dict, industry: str = None, start_date: datetime = None, end_date: datetime = None) -> Dict[str, Any]:
         """
-        Research customer mapping and consumer needs using AIG client
+        Research customer mapping and consumer needs using OpenAI and web search.
         Focuses on general consumer behavior and market trends without company-specific information
         
         Args:
@@ -83,35 +85,55 @@ Provide a comprehensive analysis including:
 
 Requirements:
 - For consumer insights: Provide cluster categories (Quality, Convenience, Price, Sustainability, Digital, etc.)
-- For frequency: Provide actual numbers of posts/mentions found
+- For frequency: Count only distinct posts or mentions found in the search results. If a count cannot be verified, use 0 and explain the limitation in notes.
 - For trend summaries: Include specific date ranges and behavioral changes
 - Focus on demographic and psychographic trends
 - Include emerging consumer needs and pain points
-- Provide market-level insights from industry sources and social feedback
+- Search for industry sources and social feedback published during the analysis period. Include supporting source URLs in notes and trend highlights.
 
 Generate structured data that covers the entire analysis period from {start_date.strftime('%Y-%m-%d')} to {end_date.strftime('%Y-%m-%d')}.
 """
             
-            logger.info(f"Making AIG API request for customer mapping research")
+            logger.info("Sending customer mapping research to OpenAI")
             
             if websocket_manager and job_id:
                 await websocket_manager.send_status_update(
                     job_id=job_id,
                     status="customer_mapping_analyzing",
-                    message="Analyzing consumer needs and market trends using AIG",
+                    message="Analyzing consumer needs and market trends using OpenAI",
                     result={
                         "step": "Customer Mapping",
-                        "status": "Analyzing with AIG"
+                        "status": "Analyzing with OpenAI"
                     }
                 )
             
-            # Make the API call using structured LLM
-            structured_result = await self.structured_llm.ainvoke(message_content)
-            
-            logger.info("Successfully received structured response from AIG API")
+            response = await self.client.responses.parse(
+                model="gpt-4.1-mini",
+                input=message_content,
+                tools=[{"type": "web_search"}],
+                tool_choice="required",
+                text_format=CustomerMappingResponse,
+                store=False,
+                include=["web_search_call.action.sources"],
+            )
+            if response.status != "completed" or response.output_parsed is None:
+                raise ValueError("OpenAI did not return a complete customer mapping response")
             
             # Convert structured result to dict and add metadata
-            result = dict(structured_result)
+            result = response.output_parsed.model_dump(mode="json")
+            source_urls = []
+            for item in response.output:
+                if item.type == "web_search_call" and item.action.type == "search":
+                    source_urls.extend(source.url for source in item.action.sources or [])
+                elif item.type == "message":
+                    for part in item.content:
+                        if part.type == "output_text":
+                            source_urls.extend(
+                                annotation.url for annotation in part.annotations
+                                if annotation.type == "url_citation"
+                            )
+            if source_urls:
+                result["source_urls"] = list(dict.fromkeys(source_urls))
             result.update({
                 "analyst_type": self.analyst_type,
                 "status": "success"
@@ -156,4 +178,3 @@ Generate structured data that covers the entire analysis period from {start_date
                 "status": "error",
                 "error": str(e)
             }
-    

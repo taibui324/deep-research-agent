@@ -149,175 +149,57 @@ class TrendAnalysisAgent(BaseResearcher):
         }
 
     async def generate_trend_queries(self, state: MarketResearchState) -> List[str]:
-        """Generate targeted search queries for trend analysis of Japanese curry market."""
-        target_market = state.get('target_market', 'japanese_curry')
-        
-        prompt = f"""
-         Generate targeted search queries to identify the latest  market trends, growth patterns, and emerging movements 
-         in the {target_market} market. Focus on current and future-looking trends:
-         
-         - Latest Japanese curry market trends and industry forecasts
-         - Emerging consumer behavior shifts and next-generation preferences in curry consumption
-         - product innovation trends: AI-designed flavors, smart packaging, personalized nutrition
-         - Future market growth projections and expansion opportunities for Japanese curry
-         - Gen Z and millennial consumption patterns affecting Japanese curry demand
-         - Health and sustainability mega-trends reshaping Japanese curry products
-         - Technology disruption: e-commerce, delivery innovation, cooking automation in curry market
-         - Climate adaptation and seasonal trend evolution in Japanese curry preferences
-         - Global expansion trends and international market opportunities for Japanese curry brands
-         - Premium and luxury market evolution in Japanese curry sector
-         
-         Generate queries that capture cutting-edge developments, future predictions, and transformative trends 
-         shaping the Japanese curry market in 2025 and beyond.
-         """
-        
+        market = state.get("target_market", "japanese_curry").replace("_", " ")
+        prompt = (
+            f"Generate search queries for the {market} market as of {datetime.now().year}. "
+            "Focus on current consumer demand, product launches, distribution, and industry forecasts. "
+            "Keep every query within the selected market."
+        )
         return await self.generate_queries(state, prompt)
 
-    async def extract_market_trends(self, trend_data: Dict[str, Any], state: MarketResearchState) -> List[Dict[str, Any]]:
-        """
-        Extract structured market trends from collected data.
-        Uses LLM to analyze content and identify trend patterns.
-        """
-        if not trend_data:
-            return []
-        
-        trends = []
-        websocket_manager = state.get('websocket_manager')
-        job_id = state.get('job_id')
-        
-        try:
-            # PERFORMANCE OPTIMIZATION: Batch process documents to reduce API calls
-            # Process up to 5 documents in parallel batches
-            batch_size = 5
-            document_batches = []
-            
-            valid_docs = [(url, doc) for url, doc in trend_data.items() 
-                         if doc.get('content', '') and len(doc.get('content', '').strip()) >= 50]
-            
-            # Limit to top 8 documents for faster processing
-            valid_docs = valid_docs[:8]
-            
-            for i in range(0, len(valid_docs), batch_size):
-                batch = valid_docs[i:i + batch_size]
-                document_batches.append(batch)
-            
-            # Process each batch
-            for batch_idx, doc_batch in enumerate(document_batches):
-                # Combine multiple documents into a single API call for efficiency
-                combined_content = ""
-                doc_info = []
-                
-                for url, doc in doc_batch:
-                    content = doc.get('content', '')[:1000]  # Limit content per doc
-                    doc_title = doc.get('title', 'Market Report')
-                    combined_content += f"\n\n--- Document {len(doc_info)+1}: {doc_title} ---\n{content}"
-                    doc_info.append((url, doc, doc_title))
-                
-                # Single API call for the entire batch
-                trend_prompt = f"""
-                As a senior market trend analyst, analyze the following market intelligence documents and extract 2025 Japanese curry market trends:
+    async def extract_market_trends(
+        self, trend_data: Dict[str, Any], state: MarketResearchState
+    ) -> List[Dict[str, Any]]:
+        market = state.get("target_market", "japanese_curry").replace("_", " ")
 
-                {combined_content[:4000]}  # Limit total content
-
-                **EXTRACT 3-5 KEY TRENDS focusing on:**
-                - 2025 market innovations and predictions
-                - Technology disruption (AI, IoT, automation)
-                - Consumer behavior evolution 
-                - Sustainability and health trends
-                - Market transformation opportunities
-
-                **For each trend, provide concisely:**
-                - trend_name: Clear, future-focused name
-                - description: Brief impact description
-                - category: Select from {self.trend_categories}
-                - growth_direction: accelerating/emerging/transforming
-                - impact_level: transformative/high/medium
-                - confidence: 0.7-1.0
-
-                Focus on the most significant transformative trends only.
-                """
-                
-                try:
-                    response = await self.openai_client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=[
-                            {"role": "system", "content": "You are a senior market trend analyst specializing in Japanese curry market analysis. Provide concise, high-impact trend analysis."},
-                            {"role": "user", "content": trend_prompt}
-                        ],
-                        temperature=0.3,
-                        max_tokens=800  # Reduced for faster response
-                    )
-                    
-                    # Parse LLM response to extract trends
-                    trend_text = response.choices[0].message.content
-                    
-                    # Create trend objects for each document in the batch
-                    from urllib.parse import urlparse
-                    
-                    for url, doc, doc_title in doc_info:
-                        # Enhanced source attribution for credibility
-                        if url:
-                            domain = urlparse(url).netloc
-                            if 'nikkei' in domain.lower():
-                                source_name = "Nikkei Business"
-                            elif 'reuters' in domain.lower():
-                                source_name = "Reuters"
-                            elif 'bloomberg' in domain.lower():
-                                source_name = "Bloomberg"
-                            elif 'marketresearch' in domain.lower():
-                                source_name = "Market Research Reports"
-                            elif 'euromonitor' in domain.lower():
-                                source_name = "Euromonitor International"
-                            elif 'mintel' in domain.lower():
-                                source_name = "Mintel Market Intelligence"
-                            elif 'statista' in domain.lower():
-                                source_name = "Statista Market Data"
-                            elif 'food' in domain.lower():
-                                source_name = "Food Industry Publications"
-                            elif 'japan' in domain.lower() or 'jp' in domain.lower():
-                                source_name = f"Japanese Industry Source ({domain})"
-                            else:
-                                source_name = f"Market Intelligence ({domain})"
-                        else:
-                            source_name = "Industry Analysis Report"
-                        
-                        # Create structured trend object with proper attribution
-                        trend = {
-                            'trend_id': str(uuid.uuid4()),
-                            'source_url': url,
-                            'source_name': source_name,
-                            'source_domain': urlparse(url).netloc if url else 'industry_analysis',
-                            'source_title': doc_title,
-                            'query': doc.get('query', ''),
-                            'raw_content': doc.get('content', '')[:500],  # Store snippet
-                            'extracted_trends': trend_text,
-                            'timestamp': datetime.now().isoformat(),
-                            'confidence_score': 0.85,  # Higher confidence with real sources
-                            'reliability_score': 0.8,
-                            'citation': f"{source_name}. Retrieved from {url}" if url else f"{source_name}. Industry Analysis Report."
-                        }
-                        
-                        trends.append(trend)
-                    
-                except Exception as e:
-                    logger.error(f"Error extracting trends from {url}: {e}")
-                    continue
-            
-            if websocket_manager and job_id:
-                await websocket_manager.send_status_update(
-                    job_id=job_id,
-                    status="processing",
-                    message=f"Extracted {len(trends)} market trends",
-                    result={
-                        "step": "Trend Extraction",
-                        "trends_extracted": len(trends)
-                    }
+        async def extract(url, doc):
+            title = doc.get("title", "Market source")
+            try:
+                response = await self.openai_client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[
+                        {"role": "system", "content": (
+                            f"Extract a concise trend about the {market} market from this source alone. "
+                            "Use a short paragraph. Preserve source dates and distinguish observations from forecasts. "
+                            "Describe direction qualitatively. Omit market-size, market-share, and CAGR figures. "
+                            "Return NONE if the source does not directly support a relevant trend."
+                        )},
+                        {"role": "user", "content": f"{title}\n{doc['content'][:2200]}"},
+                    ],
+                    temperature=0.2,
+                    max_tokens=180,
                 )
-                
-        except Exception as e:
-            logger.error(f"Error in market trend extraction: {e}")
-        
-        return trends
+            except Exception:
+                logger.exception("Trend extraction failed for a source")
+                return None
+            trend = (response.choices[0].message.content or "").strip()
+            if not trend or trend.upper().rstrip(".") == "NONE":
+                return None
+            return {
+                "trend_id": str(uuid.uuid4()),
+                "source_url": doc.get("url") or url,
+                "source_name": title,
+                "extracted_trends": trend,
+                "raw_content": doc["content"][:500],
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        candidates = [
+            (url, doc) for url, doc in trend_data.items()
+            if len(doc.get("content", "").strip()) >= 50
+        ][:8]
+        results = await asyncio.gather(*(extract(url, doc) for url, doc in candidates))
+        return [trend for trend in results if trend is not None]
 
     async def generate_trend_predictions(self, market_trends: List[Dict[str, Any]], state: MarketResearchState) -> List[Dict[str, Any]]:
         """
@@ -343,7 +225,8 @@ class TrendAnalysisAgent(BaseResearcher):
             
             # Simplified prediction prompt for faster processing
             prediction_prompt = f"""
-            Based on these Japanese curry market trends, generate 3-5 key strategic predictions for 2025-2030:
+            Based on these {state.get('target_market', 'japanese_curry').replace('_', ' ')} market trends,
+            generate 3-5 evidence-linked strategic forecasts for the next five years:
 
             **Trend Summary:**
             {trends_summary[:2000]}  # Limit content
@@ -356,7 +239,7 @@ class TrendAnalysisAgent(BaseResearcher):
             **For each prediction, provide briefly:**
             - prediction_title: Clear transformative statement
             - description: Impact explanation (2-3 sentences)
-            - time_horizon: 2025_immediate/2026_short/2027_2028_medium/2029_2030_long
+            - time_horizon: immediate/short/medium/long
             - probability: high/medium
             - impact_level: transformative/high/medium
 
@@ -366,7 +249,7 @@ class TrendAnalysisAgent(BaseResearcher):
             response = await self.openai_client.chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[
-                    {"role": "system", "content": "You are a market forecasting analyst specializing in Japanese curry market predictions. Provide concise, high-impact strategic predictions."},
+                    {"role": "system", "content": "You are a market forecasting analyst specializing in evidence-based industry forecasts. Provide concise, high-impact strategic predictions."},
                     {"role": "user", "content": prediction_prompt}
                 ],
                 temperature=0.4,
@@ -387,7 +270,7 @@ class TrendAnalysisAgent(BaseResearcher):
                         predictions.append(current_prediction)
                     current_prediction = {
                         'prediction_id': str(uuid.uuid4()),
-                        'title': line.split(':')[-1].strip() if ':' in line else line.strip(),
+                        'title': line.split(':')[-1].strip(' *') if ':' in line else line.strip(' *'),
                         'description': '',
                         'time_horizon': 'medium_term',
                         'probability': 'medium',
@@ -422,43 +305,6 @@ class TrendAnalysisAgent(BaseResearcher):
             if current_prediction:
                 predictions.append(current_prediction)
             
-            # Ensure we have at least basic predictions with proper source attribution
-            if not predictions:
-                # Get source information from market trends for attribution
-                trend_sources = []
-                for trend in market_trends[:3]:  # Use top 3 trend sources
-                    if trend.get('source_name'):
-                        trend_sources.append(trend['source_name'])
-                
-                primary_source = trend_sources[0] if trend_sources else "Industry Analysis Report"
-                
-                predictions = [
-                    {
-                        'prediction_id': str(uuid.uuid4()),
-                        'title': 'Increased Demand for Premium Japanese Curry Products',
-                        'description': 'Growing consumer preference for high-quality, authentic Japanese curry experiences',
-                        'time_horizon': '2_years',
-                        'probability': 'high',
-                        'impact_level': 'high',
-                        'key_drivers': ['Quality consciousness', 'Authenticity seeking', 'Premium market growth'],
-                        'source_name': primary_source,
-                        'confidence_score': 0.82,
-                        'timestamp': datetime.now().isoformat()
-                    },
-                    {
-                        'prediction_id': str(uuid.uuid4()),
-                        'title': 'Rise of Convenient Japanese Curry Solutions',
-                        'description': 'Increased adoption of ready-to-eat and quick-preparation curry products',
-                        'time_horizon': '1_year',
-                        'probability': 'high',
-                        'impact_level': 'medium',
-                        'key_drivers': ['Busy lifestyles', 'Convenience trends', 'Time constraints'],
-                        'source_name': primary_source,
-                        'confidence_score': 0.80,
-                        'timestamp': datetime.now().isoformat()
-                    }
-                ]
-            
             if websocket_manager and job_id:
                 await websocket_manager.send_status_update(
                     job_id=job_id,
@@ -491,14 +337,14 @@ class TrendAnalysisAgent(BaseResearcher):
             trends_text = "\n".join([trend.get('extracted_trends', '')[:150] for trend in market_trends[:5]])  # Reduced complexity
             
             adoption_prompt = f"""
-            Position these Japanese curry market trends on the adoption curve (emerging/growing/mainstream):
+            Position these {state.get('target_market', 'japanese_curry').replace('_', ' ')} market trends on the adoption curve (emerging/growing/mainstream):
 
             Trends: {trends_text[:1500]}  # Limit content
 
             **For 3-5 key trends, provide:**
             - trend_name: Clear name
             - adoption_stage: emerging/growing/mainstream
-            - market_penetration: percentage estimate
+            - evidence: short qualitative reason for the stage, without market-size or penetration estimates
             - growth_velocity: fast/moderate/slow
 
             Be concise and focus on the most significant trends.
@@ -507,7 +353,7 @@ class TrendAnalysisAgent(BaseResearcher):
             response = await self.openai_client.chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[
-                    {"role": "system", "content": "You are an innovation adoption analyst specializing in Japanese curry market trend positioning."},
+                    {"role": "system", "content": "You are an innovation adoption analyst specializing in evidence-based trend positioning."},
                     {"role": "user", "content": adoption_prompt}
                 ],
                 temperature=0.3,
@@ -574,27 +420,6 @@ class TrendAnalysisAgent(BaseResearcher):
                     else:
                         current_trend['indicators'].append(line)
             
-            # Ensure we have some positioning if parsing failed
-            if not any(adoption_curves['curve_positions'].values()):
-                adoption_curves['curve_positions']['growing'] = [
-                    {
-                        'trend_name': 'Premium Japanese Curry Products',
-                        'description': 'Growing demand for high-quality, authentic curry products',
-                        'market_penetration': '25-40%',
-                        'growth_velocity': 'fast',
-                        'indicators': ['Increasing premium product launches', 'Consumer willingness to pay more']
-                    }
-                ]
-                adoption_curves['curve_positions']['emerging'] = [
-                    {
-                        'trend_name': 'Plant-Based Japanese Curry Options',
-                        'description': 'Emerging trend toward vegetarian and vegan curry alternatives',
-                        'market_penetration': '5-10%',
-                        'growth_velocity': 'moderate',
-                        'indicators': ['New product introductions', 'Health consciousness growth']
-                    }
-                ]
-            
             if websocket_manager and job_id:
                 total_positioned = sum(len(trends) for trends in adoption_curves['curve_positions'].values())
                 await websocket_manager.send_status_update(
@@ -641,7 +466,7 @@ class TrendAnalysisAgent(BaseResearcher):
                 combined_analysis += f"Trend Predictions:\n{predictions_summary}\n\n"
             
             future_prompt = f"""
-            Based on comprehensive trend analysis of the Japanese curry market, generate strategic future market predictions:
+            Based on trend analysis of the {state.get('target_market', 'japanese_curry').replace('_', ' ')} market, generate strategic future market predictions:
             
             {combined_analysis}
             
@@ -667,7 +492,7 @@ class TrendAnalysisAgent(BaseResearcher):
             response = await self.openai_client.chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[
-                    {"role": "system", "content": "You are a strategic market forecasting analyst creating comprehensive future predictions for the Japanese curry market."},
+                    {"role": "system", "content": "You are a strategic market forecasting analyst creating evidence-based market forecasts."},
                     {"role": "user", "content": future_prompt}
                 ],
                 temperature=0.4,

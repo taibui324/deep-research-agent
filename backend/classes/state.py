@@ -1,4 +1,4 @@
-from typing import TypedDict, Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -8,7 +8,7 @@ except ImportError:
     # For Python < 3.11 compatibility
     from typing_extensions import NotRequired, Required
 
-from typing_extensions import Annotated
+from typing_extensions import Annotated, TypedDict
 
 from backend.services.websocket_manager import WebSocketManager
 
@@ -145,6 +145,20 @@ class ResearchState(InputState):
 class MarketResearchState(ResearchState):
     """Enhanced state management for 3C analysis extending existing ResearchState"""
     
+    consumer_raw_data: NotRequired[Dict[str, Any]]
+    trend_raw_data: NotRequired[Dict[str, Any]]
+    competitor_raw_data: NotRequired[Dict[str, Any]]
+    curated_consumer_raw_data: NotRequired[Dict[str, Any]]
+    curated_trend_raw_data: NotRequired[Dict[str, Any]]
+    curated_competitor_raw_data: NotRequired[Dict[str, Any]]
+    raw_market_data: NotRequired[Dict[str, Any]]
+    curated_market_data: NotRequired[Dict[str, Any]]
+    market_queries: NotRequired[List[str]]
+    report_error: NotRequired[str]
+    agent_performance: NotRequired[Dict[str, Any]]
+    swot_analysis: NotRequired[Dict[str, Any]]
+    analysis_synthesis: NotRequired[Dict[str, Any]]
+
     # Consumer Analysis Data
     consumer_insights: Annotated[Dict[str, Any], "Consumer insights and analysis results"]
     customer_personas: Annotated[List[Dict[str, Any]], "Customer persona profiles"]

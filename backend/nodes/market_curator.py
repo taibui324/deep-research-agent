@@ -107,7 +107,7 @@ class MarketDataCurator(Curator):
     
     def _calculate_generic_market_relevance(self, content: str, target_market: str) -> float:
         """Calculate generic market relevance score."""
-        market_terms = target_market.lower().split('_')
+        market_terms = target_market.lower().replace('_', ' ').split()
         score = 0.0
         
         for term in market_terms:

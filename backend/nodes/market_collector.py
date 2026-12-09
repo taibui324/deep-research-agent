@@ -16,7 +16,7 @@ from tavily import AsyncTavilyClient
 
 from ..classes import MarketResearchState
 from .collector import Collector
-from ..services.mongodb import MongoDBService
+from ..services.storage import get_persistent_storage
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,9 @@ class MarketDataCollector(Collector):
     async def check_existing_market_data(self, job_id: str, target_market: str) -> Optional[Dict[str, Any]]:
         """Check if market data already exists in MongoDB and is recent (within 24 hours)."""
         try:
-            mongodb = MongoDBService()
+            mongodb = get_persistent_storage()
+            if mongodb is None:
+                return None
             
             # Check if market_research collection exists
             if not hasattr(mongodb, 'market_research'):
@@ -110,7 +112,9 @@ class MarketDataCollector(Collector):
                                        trend_data: Dict[str, Any], competitor_data: Dict[str, Any]) -> None:
         """Save collected market research data to MongoDB."""
         try:
-            mongodb = MongoDBService()
+            mongodb = get_persistent_storage()
+            if mongodb is None:
+                return
             
             # Create market research data document
             market_data_doc = {
@@ -481,7 +485,7 @@ class MarketDataCollector(Collector):
     async def collect_market_research_data(self, state: MarketResearchState) -> MarketResearchState:
         """Main method to collect all market research data with caching."""
         target_market = state.get('target_market', 'japanese_curry')
-        market_segment = state.get('market_segment', 'food_beverage')
+        market_name = target_market.replace('_', ' ')
         job_id = state.get('job_id')
 
         logger.info(f"Starting market research data collection for {target_market}")
@@ -496,6 +500,8 @@ class MarketDataCollector(Collector):
             trend_data = existing_data.get('trend_data', {})
             competitor_data = existing_data.get('competitor_data', {})
             
+            state.update(consumer_raw_data=consumer_data, trend_raw_data=trend_data,
+                         competitor_raw_data=competitor_data)
             # Update messages
             msg = [
                 f"📊 Using cached market research data for {target_market}:",
@@ -523,18 +529,18 @@ class MarketDataCollector(Collector):
 
         # Generate market-specific queries
         base_queries = [
-            f"{target_market} consumer preferences",
-            f"{target_market} market trends",
-            f"{target_market} competitors analysis",
-            f"{target_market} customer reviews",
-            f"{target_market} industry report"
+            f"{market_name} consumer preferences",
+            f"{market_name} market trends",
+            f"{market_name} competitors analysis",
+            f"{market_name} customer reviews",
+            f"{market_name} industry report"
         ]
 
         # Add market focus keywords if available
         focus_keywords = state.get('market_focus_keywords', [])
         if focus_keywords:
             for keyword in focus_keywords:
-                base_queries.append(f"{target_market} {keyword}")
+                base_queries.append(f"{market_name} {keyword}")
 
         # Collect data in parallel
         consumer_task = self.collect_consumer_data(state, base_queries)
@@ -556,6 +562,9 @@ class MarketDataCollector(Collector):
             logger.error(f"Competitor data collection failed: {competitor_data}")
             competitor_data = {}
 
+        state.update(consumer_raw_data=consumer_data, trend_raw_data=trend_data,
+                     competitor_raw_data=competitor_data)
+
         # Save to MongoDB
         if job_id:
             await self.save_market_data_to_mongodb(job_id, target_market, consumer_data, trend_data, competitor_data)
@@ -566,7 +575,6 @@ class MarketDataCollector(Collector):
             f"• Consumer insights: {len(consumer_data)} documents",
             f"• Market trends: {len(trend_data)} documents", 
             f"• Competitor analysis: {len(competitor_data)} documents",
-            f"• Data saved to MongoDB with job_id: {job_id}"
         ]
 
         messages = state.get('messages', [])

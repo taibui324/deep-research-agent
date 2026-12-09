@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime
@@ -37,6 +38,10 @@ class AgentFailureHandler:
     async def handle_agent_failure(self, agent_name: str, error: Exception, state: MarketResearchState) -> MarketResearchState:
         """Handle agent failure with graceful degradation"""
         logger.error(f"Agent {agent_name} failed: {str(error)}")
+        state["agent_performance"] = {
+            **state.get("agent_performance", {}),
+            agent_name: {"status": "failed", "error": str(error)},
+        }
         
         # Update state with failure information
         if agent_name == "consumer_analysis":
@@ -121,6 +126,37 @@ class ThreeCAnalysisOrchestrator:
         # Build the enhanced workflow based on selected agents
         self._build_enhanced_workflow()
     
+    def _tracked_agent(self, name, run):
+        async def execute(state: MarketResearchState) -> MarketResearchState:
+            started = datetime.now()
+            if self.websocket_manager and self.job_id:
+                await self.websocket_manager.send_agent_progress_update(
+                    self.job_id, name, "starting", progress_percentage=0
+                )
+            result = await run(state)
+            finished = datetime.now()
+            performance = result.get("agent_performance", {})
+            failure = performance.get(name, {}).get("error")
+            status = "failed" if failure else "completed"
+            metrics = {
+                "status": status,
+                "success": not failure,
+                "duration": (finished - started).total_seconds(),
+                "start_time": started.isoformat(),
+                "end_time": finished.isoformat(),
+            }
+            if failure:
+                metrics["error"] = failure
+            result["agent_performance"] = {**performance, name: metrics}
+            if self.websocket_manager and self.job_id:
+                await self.websocket_manager.send_agent_progress_update(
+                    self.job_id, name, status, progress_percentage=100,
+                    performance_metrics=metrics, error=failure,
+                )
+            return result
+
+        return execute
+
     def _get_default_agents(self, analysis_type: str) -> List[str]:
         """Get default agent selection based on analysis type."""
         if analysis_type == "comprehensive":
@@ -144,19 +180,19 @@ class ThreeCAnalysisOrchestrator:
         
         # Agent-specific nodes (conditional based on selection)
         if "consumer_analysis" in self.selected_agents:
-            self.workflow.add_node("consumer_analysis", self._run_consumer_analysis)
+            self.workflow.add_node("consumer_analysis", self._tracked_agent("consumer_analysis", self._run_consumer_analysis))
         
         if "trend_analysis" in self.selected_agents:
-            self.workflow.add_node("trend_analysis", self._run_trend_analysis)
+            self.workflow.add_node("trend_analysis", self._tracked_agent("trend_analysis", self._run_trend_analysis))
         
         if "competitor_analysis" in self.selected_agents:
-            self.workflow.add_node("competitor_analysis", self._run_competitor_analysis)
+            self.workflow.add_node("competitor_analysis", self._tracked_agent("competitor_analysis", self._run_competitor_analysis))
         
         if "swot_analysis" in self.selected_agents:
-            self.workflow.add_node("swot_analysis", self._run_swot_analysis)
+            self.workflow.add_node("swot_analysis", self._tracked_agent("swot_analysis", self._run_swot_analysis))
         
         if "customer_mapping" in self.selected_agents:
-            self.workflow.add_node("customer_mapping", self._run_customer_mapping)
+            self.workflow.add_node("customer_mapping", self._tracked_agent("customer_mapping", self._run_customer_mapping))
         
         # Add parallel analysis coordinator for better performance
         # self.workflow.add_node("parallel_analysis_coordinator", self._run_parallel_analysis)
@@ -469,7 +505,7 @@ class ThreeCAnalysisOrchestrator:
                 if self.websocket_manager and self.job_id:
                     await self.websocket_manager.send_status_update(
                         job_id=self.job_id,
-                        status="completed",
+                        status="processing",
                         message="3C Analysis workflow completed successfully",
                         result={
                             "workflow_completed": True,
@@ -617,8 +653,7 @@ class ThreeCAnalysisOrchestrator:
     
     async def _generate_market_queries(self, state: MarketResearchState) -> MarketResearchState:
         """Generate market-specific queries for Japanese curry research"""
-        target_market = state.get('target_market', 'japanese_curry')
-        company = state.get('company', 'Unknown Company')
+        target_market = state.get('target_market', 'japanese_curry').replace('_', ' ')
         
         logger.info(f"Generating market queries for {target_market} analysis")
         
@@ -674,23 +709,20 @@ class ThreeCAnalysisOrchestrator:
                 )
             
             # Get queries from previous step
-            queries = state.get('market_queries', [])
-            target_market = state.get('target_market', 'japanese_curry')
             
             # Collect data using enhanced market data collector
-            collected_data = await self.data_collector.collect_market_research_data(state)
-            
-            # Store collected data in state
-            state['raw_market_data'] = collected_data
+            state = await self.data_collector.collect_market_research_data(state)
+            source_count = sum(len(state.get(f"{category}_raw_data", {}))
+                               for category in ("consumer", "trend", "competitor"))
             state['data_collection_timestamp'] = datetime.now().isoformat()
             
             # Add message about data collection
             messages = state.get('messages', [])
-            data_msg = f"📊 Collected market research data from {len(collected_data.get('sources', []))} sources"
+            data_msg = f"📊 Collected market research data from {source_count} sources"
             messages.append(AIMessage(content=data_msg))
             state['messages'] = messages
             
-            logger.info(f"Market data collection completed: {len(collected_data.get('sources', []))} sources")
+            logger.info(f"Market data collection completed: {source_count} sources")
             
             # Track workflow metrics
             await self._track_workflow_metrics(state, "data_collection")
@@ -703,7 +735,7 @@ class ThreeCAnalysisOrchestrator:
                     result={
                         "step": "Data Collection", 
                         "status": "completed",
-                        "sources_collected": len(collected_data.get('sources', []))
+                        "sources_collected": source_count
                     }
                 )
             
@@ -736,18 +768,18 @@ class ThreeCAnalysisOrchestrator:
                 )
             
             # Get raw data from previous step
-            raw_data = state.get('raw_market_data', {})
-            target_market = state.get('target_market', 'japanese_curry')
-            
-            if raw_data.get('status') == 'failed':
+            if state.get('raw_market_data', {}).get('status') == 'failed':
                 logger.warning("Skipping data curation due to collection failure")
                 state['curated_market_data'] = {'status': 'skipped', 'reason': 'collection_failed'}
             else:
                 # Curate data using enhanced market data curator
-                curated_data = await self.data_curator.curate_market_data(state)
-                
-                # Store curated data in state
-                state['curated_market_data'] = curated_data
+                state = await self.data_curator.curate_market_data(state)
+                documents = [
+                    doc for category in ("consumer", "trend", "competitor")
+                    for doc in state.get(f"curated_{category}_raw_data", {}).values()
+                ]
+                quality_score = sum(doc["market_curation"]["quality_score"] for doc in documents) / len(documents) if documents else 0
+                state["curated_market_data"] = {"status": "completed", "quality_score": quality_score}
             
             state['data_curation_timestamp'] = datetime.now().isoformat()
             
@@ -1103,11 +1135,14 @@ class ThreeCAnalysisOrchestrator:
             
             # Run consumer analysis agent
             result = await self.consumer_agent.run(state)
+            analysis = result.get("consumer_insights", {})
+            if not analysis.get("structured_insights"):
+                raise ValueError(analysis.get("error") or "No consumer insights were generated")
             
             # Update state with consumer analysis results - only specific keys
             if isinstance(result, dict):
                 # Only update consumer-specific keys to avoid conflicts
-                consumer_keys = ['consumer_insights', 'pain_points', 'customer_personas', 'purchase_journey']
+                consumer_keys = ['consumer_insights', 'pain_points', 'customer_personas', 'purchase_journey', 'customer_mapping_integration']
                 for key in consumer_keys:
                     if key in result:
                         state[key] = result[key]
@@ -1152,6 +1187,9 @@ class ThreeCAnalysisOrchestrator:
             
             # Run trend analysis agent
             result = await self.trend_agent.run(state)
+            analysis = result.get("market_trends", {})
+            if not analysis.get("structured_trends"):
+                raise ValueError(analysis.get("error") or "No market trends were generated")
             
             # Update state with trend analysis results - only specific keys
             if isinstance(result, dict):
@@ -1200,6 +1238,9 @@ class ThreeCAnalysisOrchestrator:
             
             # Run competitor analysis agent
             result = await self.competitor_agent.run(state)
+            analysis = result.get("competitor_landscape", {})
+            if not analysis.get("competitors"):
+                raise ValueError(analysis.get("error") or "No supported competitors were identified")
             
             # Update state with competitor analysis results
             if isinstance(result, dict):
@@ -1243,6 +1284,9 @@ class ThreeCAnalysisOrchestrator:
             
             # Run SWOT analysis agent
             result = await self.swot_agent.run(state)
+            analysis = result.get("market_swot_analysis", {})
+            if not analysis.get("raw_swot"):
+                raise ValueError(analysis.get("error") or "No market SWOT was generated")
             
             # Update state with SWOT analysis results
             if isinstance(result, dict):
@@ -1282,7 +1326,7 @@ class ThreeCAnalysisOrchestrator:
             
             # Run customer mapping agent
             target_market = state.get('target_market', 'japanese_curry')
-            industry = state.get('industry', 'Food & Beverage')
+            industry = state.get('industry') or target_market.replace('_', ' ')
             
             result = await self.customer_mapping_agent.research_customer_mapping(
                 state, industry=industry
@@ -1325,26 +1369,8 @@ class ThreeCAnalysisOrchestrator:
                     result={"step": "Opportunity Analysis", "status": "starting"}
                 )
             
-            # Collect insights from completed analyses
-            consumer_insights = state.get('consumer_insights', {})
-            market_trends = state.get('market_trends', {})
-            pain_points = state.get('pain_points', [])
-            
-            # Generate opportunities based on available data
-            opportunities = await self._identify_market_opportunities(
-                consumer_insights, market_trends, pain_points, state
-            )
-            
-            # Generate white space analysis
-            white_spaces = await self._identify_white_spaces(
-                consumer_insights, market_trends, state
-            )
-            
-            # Generate actionable recommendations
-            recommendations = await self._generate_recommendations(
-                opportunities, white_spaces, state
-            )
-            
+            opportunities, white_spaces, recommendations = await self._synthesize_market_opportunities(state)
+
             # Update state with opportunity analysis results
             state['opportunities'] = opportunities
             state['white_spaces'] = white_spaces
@@ -1463,80 +1489,57 @@ class ThreeCAnalysisOrchestrator:
         
         return state
     
-    async def _identify_market_opportunities(self, consumer_insights: Dict[str, Any], 
-                                           market_trends: Dict[str, Any], 
-                                           pain_points: List[str], 
-                                           state: MarketResearchState) -> List[Dict[str, Any]]:
-        """Identify market opportunities by analyzing consumer needs and market trends"""
-        opportunities = []
-        
-        try:
-            # Combine available data for opportunity analysis
-            analysis_data = []
-            
-            if consumer_insights and consumer_insights.get('structured_insights'):
-                insights_text = "\n".join([
-                    insight.get('extracted_insight', '')[:200] 
-                    for insight in consumer_insights['structured_insights'][:5]
-                ])
-                analysis_data.append(f"Consumer Insights:\n{insights_text}")
-            
-            if market_trends and market_trends.get('structured_trends'):
-                trends_text = "\n".join([
-                    trend.get('extracted_trends', '')[:200] 
-                    for trend in market_trends['structured_trends'][:5]
-                ])
-                analysis_data.append(f"Market Trends:\n{trends_text}")
-            
-            if pain_points:
-                pain_points_text = "\n".join([f"- {pp}" for pp in pain_points[:8]])
-                analysis_data.append(f"Consumer Pain Points:\n{pain_points_text}")
-            
-            if not analysis_data:
-                return []
-            
-            combined_data = "\n\n".join(analysis_data)
-            
-            # Only generate opportunities based on real data analysis
-            # No default sample opportunities - if no real opportunities identified, return empty list
-            
-        except Exception as e:
-            logger.error(f"Error identifying market opportunities: {e}")
-        
-        return opportunities
-    
-    async def _identify_white_spaces(self, consumer_insights: Dict[str, Any], 
-                                   market_trends: Dict[str, Any], 
-                                   state: MarketResearchState) -> List[Dict[str, Any]]:
-        """Identify white space opportunities in the market"""
-        white_spaces = []
-        
-        try:
-            # Only generate white spaces based on real data analysis
-            # No default sample white spaces - if no real white spaces identified, return empty list
-            pass
-            
-        except Exception as e:
-            logger.error(f"Error identifying white spaces: {e}")
-        
-        return white_spaces
-    
-    async def _generate_recommendations(self, opportunities: List[Dict[str, Any]], 
-                                      white_spaces: List[Dict[str, Any]], 
-                                      state: MarketResearchState) -> List[str]:
-        """Generate actionable recommendations based on identified opportunities"""
-        recommendations = []
-        
-        try:
-            # Only generate recommendations based on real data analysis
-            # No default sample recommendations - if no real recommendations generated, return empty list
-            pass
-            
-        except Exception as e:
-            logger.error(f"Error generating recommendations: {e}")
-        
-        return recommendations
-    
+    async def _synthesize_market_opportunities(self, state: MarketResearchState):
+        consumer = state.get("consumer_insights", {}).get("structured_insights", [])
+        trends = state.get("market_trends", {}).get("structured_trends", [])
+        competitors = state.get("competitor_landscape", {}).get("evidence", {})
+        evidence = {}
+        for findings, summary, source in (
+            (consumer, "extracted_insight", "url"),
+            (trends, "extracted_trends", "source_url"),
+            (competitors.values(), "positioning", "url"),
+        ):
+            for finding in list(findings)[:6]:
+                if finding.get(summary) and finding.get(source):
+                    evidence[str(len(evidence) + 1)] = {
+                        "finding": finding[summary][:550], "url": finding[source],
+                    }
+        if not evidence:
+            return [], [], []
+        market = state["target_market"].replace("_", " ")
+        response = await self.trend_agent.openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": (
+                    f"Synthesize testable commercial opportunities for the {market} market from the supplied evidence. "
+                    "Return JSON with opportunities and white_spaces arrays. Each item has title, description, "
+                    "evidence_ids (the source keys), and a recommendation for a concrete validation step. "
+                    "Frame opportunities as hypotheses and white spaces as areas to investigate. "
+                    "Do not assert a market gap or forecast unsupported by the supplied evidence."
+                )},
+                {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
+            ],
+            temperature=0.2,
+        )
+        result = json.loads(response.choices[0].message.content or "{}")
+        groups = []
+        for key in ("opportunities", "white_spaces"):
+            findings = []
+            for item in result.get(key, [])[:5]:
+                sources = list(dict.fromkeys(
+                    evidence[str(source)]["url"] for source in item.get("evidence_ids", [])
+                    if str(source) in evidence
+                ))
+                if sources and item.get("title") and item.get("description"):
+                    findings.append({**item, "sources": sources})
+            groups.append(findings)
+        opportunities, white_spaces = groups
+        recommendations = list(dict.fromkeys(
+            item["recommendation"] for item in opportunities + white_spaces if item.get("recommendation")
+        ))
+        return opportunities, white_spaces, recommendations
+
     def _assess_data_quality(self, state: MarketResearchState) -> Dict[str, Any]:
         """Assess the quality and completeness of collected data"""
         quality_assessment = {
@@ -1628,7 +1631,7 @@ class ThreeCAnalysisOrchestrator:
             if self.websocket_manager and self.job_id:
                 await self.websocket_manager.send_status_update(
                     job_id=self.job_id,
-                    status="completed",
+                    status="processing",
                     message="3C Analysis report generated successfully",
                     result={
                         "step": "Report Generation",
@@ -1640,6 +1643,7 @@ class ThreeCAnalysisOrchestrator:
             
         except Exception as e:
             logger.error(f"Report generation failed: {e}")
+            state["report_error"] = str(e)
             
             # Generate a basic error report
             error_report = f"""# 3C Analysis Report - Error
@@ -1888,8 +1892,11 @@ Please check system logs for detailed error information.
                 "japanese food", "curry house", "curry restaurant", "instant curry",
                 "curry powder", "curry spice", "curry flavor", "curry taste"
             ]
-        else:
-            return [target_market, f"{target_market} market", f"{target_market} industry"]
+        if target_market == "japanese_beverages":
+            return ["Japan ready-to-drink tea and coffee", "Japan soft drinks and bottled water",
+                    "Japan sake and non-alcoholic beverages", "Japan energy drinks"]
+        market = target_market.replace("_", " ")
+        return [f"{market} market", f"{market} industry"]
     
     async def _handle_ws_update(self, state: Dict[str, Any]):
         """Handle WebSocket updates based on state changes"""

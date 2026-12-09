@@ -10,7 +10,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 
 from ...classes import MarketResearchState, ConsumerInsight
-from ...services.mongodb import MongoDBService
+from ...services.storage import get_persistent_storage
 from .base import BaseResearcher
 from .customer_mapping import CustomerMappingResearcher
 import os 
@@ -92,128 +92,20 @@ class ConsumerAnalysisAgent(BaseResearcher):
         """
         Internal method to analyze consumer insights.
         """
-        target_market = state.get('target_market', 'japanese_curry')
-        company = state.get('company', 'Unknown Company')
-        job_id = state.get('job_id')
-
-        msg = [f"👥 Consumer Analysis Agent analyzing {target_market} market for {company}"]
-
-        # Send initial status update
-        if websocket_manager := state.get('websocket_manager'):
-            if job_id:
-                await websocket_manager.send_status_update(
-                    job_id=job_id,
-                    status="processing",
-                    message="Querying existing consumer data from database",
-                    result={
-                        "step": "Consumer Analysis",
-                        "analyst_type": "Consumer Analyst",
-                        "target_market": target_market
-                    }
-                )
-
-        # Query existing consumer analysis data from MongoDB using new structure
-        try:
-            existing_data = await self.query_existing_consumer_data(job_id, target_market)
-        except Exception as e:
-            logger.error(f"Error querying consumer analysis data: {e}")
-            msg.append(f"\n❌ Error querying consumer analysis data: {str(e)}")
-
-            if websocket_manager and job_id:
-                await websocket_manager.send_status_update(
-                    job_id=job_id,
-                    status="error",
-                    message=f"Failed to query consumer data: {str(e)}",
-                    result={
-                        "step": "Consumer Analysis",
-                        "error": str(e)
-                    }
-                )
-                raise
-        if not existing_data:
-            msg.append(f"\n⚠️ No existing consumer analysis data found for job {job_id}")
-            # Return empty structure if no data found
-            raise Exception("No existing consumer analysis data found for job {job_id}")                
-
-        # Extract consumer insights data from the new MongoDB structure
-        logger.info(f"=== PARSING EXISTING DATA ===")
-        logger.info(f"Existing data keys: {list(existing_data.keys())}")
-        # Log the structure of each key
-        for key, value in existing_data.items():
-            if isinstance(value, dict):
-                logger.info(f"  {key}: dict with keys {list(value.keys())}")
-                if key == 'consumer_insights' and isinstance(value, dict):
-                    logger.info(f"    consumer_insights keys: {list(value.keys())}")
-                    if 'raw_data' in value:
-                        logger.info(f"    raw_data type: {type(value['raw_data'])}, length: {len(value['raw_data']) if isinstance(value['raw_data'], (dict, list)) else 'N/A'}")
-            elif isinstance(value, list):
-                logger.info(f"  {key}: list with {len(value)} items")
-                if value and isinstance(value[0], dict):
-                    logger.info(f"    First item keys: {list(value[0].keys())}")
-            else:
-                logger.info(f"  {key}: {type(value)} = {str(value)[:100]}...")
-
-        consumer_data = existing_data.get("consumer_data", {})        
-        msg.append(f"\n✓ Found existing consumer analysis data with {len(consumer_data)} raw data entries")
-        try:
-
-            logger.info(f"Updated state with consumer analysis data for job {job_id}")
-
-            # Create detailed log file
-            log_filepath = await self.create_detailed_log_file(
-                job_id=job_id,
-                target_market=target_market,
-                consumer_data=consumer_data,                
-            )
-
-            if log_filepath:
-                logger.info(f"Detailed log file created: {log_filepath}")
-                # Add log file path to state for reference
-                state['consumer_analysis_log_file'] = log_filepath
-
-            # Send websocket update about successful save
-            if websocket_manager and job_id:
-                await websocket_manager.send_status_update(
-                    job_id=job_id,
-                    status="processing",
-                    message="Consumer analysis data saved to database, state, and log file",
-                    result={
-                        "step": "Consumer Analysis",
-                        "status": "Data Saved",
-                        "consumer_insights_count": len(consumer_data.get('structured_insights', [])),
-                        "pain_points_count": len(existing_data.get('pain_points', [])),
-                        "personas_count": len(existing_data.get('customer_personas', [])),
-                        "state_updated": True,
-                        "log_file_created": bool(log_filepath),
-                        "log_file_path": log_filepath if log_filepath else None
-                    }
-                )
-        except Exception as e:
-            logger.error(f"Failed to save consumer analysis results: {e}")
-            if websocket_manager and job_id:
-                await websocket_manager.send_status_update(
-                    job_id=job_id,
-                    status="warning",
-                    message=f"Failed to save consumer analysis data: {str(e)}",
-                    result={
-                        "step": "Consumer Analysis",
-                        "status": "Save Failed",
-                        "error": str(e)
-                    }
-                )
-        # Integrate customer mapping analysis to enhance consumer insights
-        try:
-            logger.info("Starting customer mapping integration")
-            customer_mapping_integration = await self.integrate_customer_mapping(state, target_market, consumer_data)
-
-            state['customer_mapping_integration'] = customer_mapping_integration
-
-            logger.info("Customer mapping integration completed successfully")
-            return customer_mapping_integration
-
-        except Exception as e:
-            logger.error(f"Customer mapping integration failed: {e}")
-            raise 
+        target_market = state.get("target_market", "japanese_curry")
+        consumer_data = state.get("curated_consumer_raw_data") or state.get("consumer_raw_data")
+        if not consumer_data:
+            cached = await self.query_existing_consumer_data(state.get("job_id"), target_market)
+            consumer_data = (cached or {}).get("consumer_data")
+        if not consumer_data:
+            raise ValueError("No consumer research documents are available")
+        report = await self.process_consumer_insights_for_report(consumer_data, target_market)
+        if report.get("error"):
+            raise ValueError(report["error"])
+        return {
+            **report,
+            "customer_mapping_integration": report,
+        }
 
     async def generate_insights_from_context(self, consumer_data: Dict[str, Any], state: MarketResearchState) -> List[Dict[str, Any]]:
         """
@@ -674,7 +566,9 @@ class ConsumerAnalysisAgent(BaseResearcher):
         Returns the most recent consumer analysis data for the given job and market.
         """
         try:
-            mongodb = MongoDBService()
+            mongodb = get_persistent_storage()
+            if mongodb is None:
+                return None
 
             # Query the market_research collection for existing consumer data
             # WE DONT NEED THE JOB_ID
@@ -960,7 +854,9 @@ class ConsumerAnalysisAgent(BaseResearcher):
             # logger.info(f"Purchase journey keys: {list(purchase_journey.keys()) if purchase_journey else 'None'}")
             # logger.info(f"Customer mapping results keys: {list(customer_mapping_results.keys()) if customer_mapping_results else 'None'}")
 
-            mongodb = MongoDBService()
+            mongodb = get_persistent_storage()
+            if mongodb is None:
+                return
 
             # Create consumer analysis document with detailed metadata
             consumer_analysis_doc = {
@@ -1063,7 +959,9 @@ class ConsumerAnalysisAgent(BaseResearcher):
             # logger.error(f"Error creating detailed log file for job {job_id}: {e}")
             return ""
 
-    async def process_consumer_insights_for_report(self, consumer_insights_data: Dict[str, Any]) -> Dict[str, Any]:
+    async def process_consumer_insights_for_report(
+        self, consumer_insights_data: Dict[str, Any], target_market: str = "japanese_curry"
+    ) -> Dict[str, Any]:
         """
         Process consumer insights data to create a comprehensive report format.
         Summarizes each raw data entry using LLM and creates structured output optimized for report generation.
@@ -1071,9 +969,7 @@ class ConsumerAnalysisAgent(BaseResearcher):
         try:
             logger.info("Starting consumer insights processing for report generation")
 
-            # raw_data = consumer_insights_data.get("consumer_data", {})
-            print(consumer_insights_data)
-            # logger.info(f"Found {len(raw_data)} raw data entries to process")
+            market_name = target_market.replace("_", " ")
 
             llm = ChatOpenAI(
                 model="gpt-4o-mini",
@@ -1083,8 +979,8 @@ class ConsumerAnalysisAgent(BaseResearcher):
 
             # Define prompt templates
             summary_prompt_template = ChatPromptTemplate.from_messages([
-                ("system", "You are a consumer insights analyst summarizing Japanese curry market data."),
-                ("human", """Summarize the following consumer insights for the Japanese curry market:
+                ("system", f"You summarize evidence about the {market_name} market."),
+                ("human", """Summarize the following consumer insights for the {market} market. Use only the supplied evidence. Return NONE if the evidence is primarily about a different geography or product category:
 
 Title: {title}
 Data Type: {data_type}
@@ -1098,7 +994,7 @@ Provide a concise summary (2–3 sentences) focusing on actionable consumer insi
             ])
 
             pain_points_prompt_template = ChatPromptTemplate.from_messages([
-                ("system", "You are a consumer insights analyst. Extract specific, actionable pain points from consumer data."),
+                ("system", "You are a consumer insights analyst. Extract only pain points supported by the summaries. Distinguish observed frustrations from inferred risks."),
                 ("human", """From the following consumer insight summaries, extract recurring consumer **pain points**:
 - Pain points are frustrations, unmet needs, or negative experiences.
 - Write them as a bulleted list of 5–7 items.
@@ -1109,7 +1005,7 @@ Summaries:
 
             executive_summary_prompt_template = ChatPromptTemplate.from_messages([
                 ("system", "You are a senior market research analyst. Write executive-level summaries that highlight key business insights."),
-                ("human", """Based on these consumer insights about the Japanese curry market, write an **executive summary** (5–6 sentences).
+                ("human", """Based on these consumer insights about the {market} market, write an **executive summary** (5–6 sentences).
 Cover key consumer trends, preferences, market drivers, and pain points.
 
 Consumer Insights Data:
@@ -1121,7 +1017,7 @@ Consumer Insights Data:
             executive_summary = []
 
             # Process individual entries
-            for entry_id, entry_data in consumer_insights_data.items():
+            for entry_id, entry_data in list(consumer_insights_data.items())[:10]:
                 logger.info(f"Processing entry: {entry_id}")
 
                 content = entry_data.get('content', '')
@@ -1136,16 +1032,19 @@ Consumer Insights Data:
                 try:
                     chain = summary_prompt_template | llm
                     summary_response = await chain.ainvoke({
+                        "market": market_name,
                         "title": title,
                         "data_type": data_type,
                         "source_category": source_category,
                         "query": query,
                         "content": content[:1500]
                     })
-                    summary_text = summary_response.content
+                    summary_text = summary_response.content.strip()
                 except Exception as e:
                     logger.error(f"Error generating summary for entry {entry_id}: {e}")
-                    summary_text = f"Consumer insights from {data_type}: {content[:200]}..."
+                    continue
+                if not summary_text or summary_text.upper().rstrip(".") == "NONE":
+                    continue
 
                 processed_entry = {
                     'entry_id': entry_id,
@@ -1185,6 +1084,7 @@ Consumer Insights Data:
             try:
                 chain = executive_summary_prompt_template | llm
                 exec_summary_response = await chain.ainvoke({
+                    "market": market_name,
                     "summaries": "\n".join([f"- {e['summary']}" for e in processed_entries])
                 })
                 executive_summary = exec_summary_response.content
@@ -1197,7 +1097,7 @@ Consumer Insights Data:
                 'report_metadata': {
                     'total_entries_processed': len(processed_entries),
                     'analysis_timestamp': datetime.now().isoformat(),
-                    'market_focus': consumer_insights_data.get('target_market', 'japanese_curry'),
+                    'market_focus': target_market,
                     'report_type': 'consumer_insights_summary',
                     'data_quality_score': self._calculate_data_quality_score(processed_entries)
                 },
@@ -1210,14 +1110,14 @@ Consumer Insights Data:
                     'confidence_distribution': self._analyze_confidence_distribution(processed_entries),
                 },
                 'pain_points': pain_points,
-                'structured_insights': consumer_insights_data.get('structured_insights', []),
+                'structured_insights': self._format_for_report_generator(processed_entries)['structured_insights'],
                 'customer_mapping_integration': consumer_insights_data.get('customer_mapping_integration', {}),
                 'executive_summary_data': executive_summary,
                 'key_findings': self._extract_key_findings(processed_entries),
                 'recommendations': self._generate_recommendations(processed_entries, pain_points),
                 'consumer_insights': self._format_for_report_generator(processed_entries),
-                'customer_personas': self._generate_customer_personas(processed_entries),
-                'purchase_journey': self._generate_purchase_journey(processed_entries),
+                'customer_personas': [],
+                'purchase_journey': {},
             }
 
             logger.info(f"Successfully processed {len(processed_entries)} entries")
@@ -1404,6 +1304,7 @@ Consumer Insights Data:
         for entry in sorted_entries[:5]:  # Top 5 findings
             key_findings.append({
                 'title': entry.get('title', 'Consumer Insight'),
+                    'url': entry.get('url', ''),
                 'summary': entry.get('summary', ''),
                 'category': entry.get('insight_category', 'general'),
                 'confidence': entry.get('confidence_score', 0.5),
@@ -1453,6 +1354,7 @@ Consumer Insights Data:
                     'category': entry.get('insight_category', 'general'),
                     'sentiment': entry.get('sentiment', 'neutral'),
                     'title': entry.get('title', 'Consumer Insight'),
+                    'url': entry.get('url', ''),
                     'key_phrases': entry.get('key_phrases', [])
                 }
                 structured_insights.append(structured_insight)

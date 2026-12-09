@@ -26,8 +26,11 @@ class SwotAnalysisAgent:
     async def analyze_market_swot(self, state: MarketResearchState) -> Dict[str, Any]:
         """Perform comprehensive SWOT analysis for the target market."""
         target_market = state.get('target_market', 'japanese_curry')
-        company = state.get('company', 'Market Analysis')
-        industry = state.get('industry', 'Food & Beverage')
+        company = state.get('company')
+        market_only = not company or company == 'Market Analysis'
+        if market_only:
+            company = target_market.replace('_', ' ').title() + ' market'
+        industry = state.get('industry') or target_market.replace('_', ' ')
         hq_location = state.get('hq_location', 'Japan')
         
         logger.info(f"Performing SWOT analysis for {target_market} market")
@@ -52,7 +55,8 @@ class SwotAnalysisAgent:
                 company=company,
                 industry=industry,
                 hq_location=hq_location,
-                context=context
+                context=context,
+                market_only=market_only,
             )
             
             # Parse and structure SWOT content
@@ -103,11 +107,12 @@ class SwotAnalysisAgent:
         market_docs = {}
         
         # Collect consumer insights data
-        consumer_data = state.get('curated_consumer_raw_data', {})
+        consumer_data = state.get('curated_consumer_raw_data') or state.get('consumer_raw_data', {})
         if consumer_data:
             for doc_id, doc in consumer_data.items():
                 market_docs[f"consumer_{doc_id}"] = {
                     'title': doc.get('title', ''),
+                    'url': doc.get('url', ''),
                     'content': doc.get('content', ''),
                     'raw_content': doc.get('content', ''),
                     'evaluation': {'overall_score': doc.get('market_curation', {}).get('confidence_score', 0.5)},
@@ -115,11 +120,12 @@ class SwotAnalysisAgent:
                 }
         
         # Collect trend data
-        trend_data = state.get('curated_trend_raw_data', {})
+        trend_data = state.get('curated_trend_raw_data') or state.get('trend_raw_data', {})
         if trend_data:
             for doc_id, doc in trend_data.items():
                 market_docs[f"trend_{doc_id}"] = {
                     'title': doc.get('title', ''),
+                    'url': doc.get('url', ''),
                     'content': doc.get('content', ''),
                     'raw_content': doc.get('content', ''),
                     'evaluation': {'overall_score': doc.get('market_curation', {}).get('confidence_score', 0.5)},
@@ -127,11 +133,12 @@ class SwotAnalysisAgent:
                 }
         
         # Collect competitor data
-        competitor_data = state.get('curated_competitor_raw_data', {})
+        competitor_data = state.get('curated_competitor_raw_data') or state.get('competitor_raw_data', {})
         if competitor_data:
             for doc_id, doc in competitor_data.items():
                 market_docs[f"competitor_{doc_id}"] = {
                     'title': doc.get('title', ''),
+                    'url': doc.get('url', ''),
                     'content': doc.get('content', ''),
                     'raw_content': doc.get('content', ''),
                     'evaluation': {'overall_score': doc.get('market_curation', {}).get('confidence_score', 0.5)},
@@ -144,6 +151,7 @@ class SwotAnalysisAgent:
             for doc_id, doc in company_data.items():
                 market_docs[f"company_{doc_id}"] = {
                     'title': doc.get('title', ''),
+                    'url': doc.get('url', ''),
                     'content': doc.get('content', ''),
                     'raw_content': doc.get('raw_content', doc.get('content', '')),
                     'evaluation': {'overall_score': doc.get('evaluation', {}).get('overall_score', 0.5)},

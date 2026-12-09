@@ -29,6 +29,8 @@ class SwotAnalysis:
         industry: str,
         hq_location: str,
         context: Dict[str, Any],
+        *,
+        market_only: bool = False,
     ) -> Dict[str, Any]:
         logger.info(
             f"Generating SWOT analysis for {company} using {len(docs)} documents"
@@ -65,7 +67,7 @@ class SwotAnalysis:
             content = doc.get("raw_content") or doc.get("content", "")
             if len(content) > self.max_doc_length:
                 content = content[: self.max_doc_length] + "... [content truncated]"
-            doc_entry = f"Source: {title}\n\nContent: {content}"
+            doc_entry = f"Source: {title} ({doc.get('url', '')})\n\nContent: {content}"
             if total_length + len(doc_entry) < 120000:
                 doc_texts.append(doc_entry)
                 total_length += len(doc_entry)
@@ -73,8 +75,10 @@ class SwotAnalysis:
                 break
 
         separator = "\n" + "-" * 40 + "\n"
+        subject = (f"the {company} as an industry, without assuming a focal company" if market_only
+                   else f"{company}, a {industry} company headquartered in {hq_location}")
         prompt = f"""
-Create a structured SWOT Analysis for {company}, a {industry} company headquartered in {hq_location}.
+Create a structured SWOT Analysis for {subject}.
 
 Rules:
 1. Use these exact headers:
@@ -88,7 +92,7 @@ Rules:
    - Strong brand presence [Doc: Annual Report 2024]
    - Expanding into Asia-Pacific [URL: example.com]
 
-4. Do not mention "no data available" or "no information found".
+4. Omit unsupported points and label uncertain inferences as hypotheses.
 5. Use only bullet points, no paragraphs.
 6. Provide only the SWOT analysis, no extra commentary.
 

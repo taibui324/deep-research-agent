@@ -148,10 +148,16 @@ class MongoDBService:
             return self._convert_objectid_to_str(swot)
         return None
 
+    def store_analysis_report(self, report: Dict[str, Any]) -> None:
+        self.reports.insert_one(report)
+
     def get_report(self, job_id: str,analysis_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Retrieve a report by job ID."""
         if analysis_type:
-            report = self.reports.find_one({"job_id": job_id, "analysis_type": analysis_type})
+            report = self.reports.find_one({"job_id": job_id, "$or": [
+                {"analysis_type": analysis_type},
+                {"report_data.analysis_type": analysis_type},
+            ]})
         else:
             report = self.reports.find_one({"job_id": job_id})
         if report:

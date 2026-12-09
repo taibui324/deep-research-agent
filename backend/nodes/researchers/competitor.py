@@ -3,6 +3,7 @@ CompetitorAnalysisAgent for market research workflow.
 Integrates with MarketResearchState to provide comprehensive competitive analysis.
 """
 
+import json
 import logging
 import re
 from typing import Dict, List, Any, Optional
@@ -32,26 +33,16 @@ class CompetitorAnalysisAgent(BaseResearcher):
         logger.info(f"Analyzing competitor landscape for {target_market} market")
         
         try:
-            # Get curated competitor data from the market data pipeline
-            competitor_data = state.get('curated_competitor_raw_data', {})
-            
-            if not competitor_data:
-                logger.warning("No curated competitor data available for analysis")
-                return self._create_empty_competitor_landscape()
-            
-            # Generate competitor-focused queries
-            queries = await self.generate_competitor_queries(state)
-            
-            # If we have market data from the pipeline, use it; otherwise search
-            if competitor_data:
-                landscape_data = competitor_data
-            else:
-                # Search for additional competitor data
+            landscape_data = state.get("curated_competitor_raw_data") or state.get("competitor_raw_data")
+            if not landscape_data:
+                queries = await self.generate_competitor_queries(state)
                 landscape_data = await self.search_documents(state, queries)
-            
-            # Analyze competitor landscape
-            landscape_analysis = await self._analyze_landscape_data(landscape_data, state)
-            
+            if not landscape_data:
+                return self._create_empty_competitor_landscape()
+            if target_market == "japanese_curry":
+                landscape_analysis = await self._analyze_landscape_data(landscape_data, state)
+            else:
+                landscape_analysis = await self._analyze_evidenced_landscape(landscape_data, target_market)
             logger.info("Competitor landscape analysis completed successfully")
             return landscape_analysis
             
@@ -59,6 +50,43 @@ class CompetitorAnalysisAgent(BaseResearcher):
             logger.error(f"Error in competitor landscape analysis: {e}")
             return self._create_empty_competitor_landscape()
     
+    async def _analyze_evidenced_landscape(self, data: Dict[str, Any], target_market: str) -> Dict[str, Any]:
+        market = target_market.replace("_", " ")
+        documents = {
+            str(i): {"title": doc.get("title", ""), "content": doc.get("content", "")[:1400],
+                     "url": doc.get("url") or url}
+            for i, (url, doc) in enumerate(list(data.items())[:10], 1)
+        }
+        response = await self.openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": (
+                    f"Identify companies directly competing in the {market} market using only the supplied sources. "
+                    "Prioritize directly evidenced activity in the selected market. Omit candidates whose local presence is uncertain. "
+                    "Use company names, merge aliases, and exclude research publishers and retailers unless they "
+                    "operate a competing beverage brand. Return JSON with a players array of objects with name, "
+                    "positioning (a short evidence-supported observation), and source_id (the document key as a string). "
+                    "Omit unsupported rankings, comparisons, and market shares."
+                )},
+                {"role": "user", "content": json.dumps(documents, ensure_ascii=False)},
+            ],
+            temperature=0.2,
+        )
+        evidence = {}
+        for player in json.loads(response.choices[0].message.content or "{}").get("players", []):
+            document = documents.get(str(player.get("source_id")))
+            name = player.get("name", "").strip()
+            if name and document and player.get("positioning"):
+                evidence[name] = {"positioning": player["positioning"], "url": document["url"]}
+        return {
+            "competitors": list(evidence),
+            "evidence": evidence,
+            "total_competitors_found": len(evidence),
+            "target_market": target_market,
+            "data_sources": len(documents),
+        }
+
     async def generate_competitor_queries(self, state: MarketResearchState) -> List[str]:
         """Generate targeted queries for competitor analysis."""
         target_market = state.get('target_market', 'japanese_curry')
@@ -405,14 +433,14 @@ class CompetitorAnalysisAgent(BaseResearcher):
         # Analyze competitor landscape
         competitor_landscape = await self.analyze_competitor_landscape(state)
         
-        # Analyze competitive positioning
-        competitive_positioning = await self.analyze_competitive_positioning(state)
-        
-        # Generate feature comparisons
-        feature_comparisons = await self.generate_feature_comparisons(state)
-        
-        # Identify market gaps
-        market_gaps = await self.identify_market_gaps(state)
+        competitive_positioning = {}
+        feature_comparisons = []
+        market_gaps = []
+        if state.get("target_market", "japanese_curry") == "japanese_curry" and competitor_landscape.get("competitors"):
+            analysis_state = {**state, "competitor_landscape": competitor_landscape}
+            competitive_positioning = await self.analyze_competitive_positioning(analysis_state)
+            feature_comparisons = await self.generate_feature_comparisons(analysis_state)
+            market_gaps = await self.identify_market_gaps(analysis_state)
         
         # Compile results
         results = {

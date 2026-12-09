@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Union
 from openai import AsyncOpenAI
 
 from ..classes import ResearchState
-from backend.services.mongodb import MongoDBService
+from backend.services.storage import get_storage
 import datetime
 
 logger = logging.getLogger(__name__)
@@ -509,7 +509,7 @@ Sources:
             )
 
         ## save to the db with the name competitor_analysis
-        mongodb = MongoDBService()
+        mongodb = get_storage()
         if mongodb:
             mongodb.store_report(
                 job_id=state["job_id"],

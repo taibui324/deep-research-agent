@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 MVP Test for Curry Products - CustomerMappingResearcher
-Run with: AIG_BASE_URL=https://api.aig.deca-dev.com/v1 AIG_API_KEY=your_key python test_curry_mvp.py
+Set OPENAI_API_KEY in .env, then run python test_customer_mapping.py.
 """
 import asyncio
 import os
@@ -31,17 +31,10 @@ async def test_curry_products_mvp():
     print("=" * 70)
     
     # Check environment variables
-    aig_base_url = os.getenv('AIG_BASE_URL')
-    aig_api_key = os.getenv('AIG_API_KEY')
-    
-    if not aig_base_url or not aig_api_key:
+    if not os.getenv('OPENAI_API_KEY'):
         print("❌ Error: Missing required environment variables")
-        print("   Please set AIG_BASE_URL and AIG_API_KEY")
+        print("   Please set OPENAI_API_KEY")
         return False
-    
-    print(f"🔧 Using AIG_BASE_URL: {aig_base_url}")
-    print(f"🔧 Using AIG_API_KEY: {aig_api_key[:20]}...")
-    print()
     
     try:
         # Initialize the researcher
@@ -178,9 +171,9 @@ async def main():
     print()
     
     # Check environment
-    if not os.getenv('AIG_BASE_URL') or not os.getenv('AIG_API_KEY'):
+    if not os.getenv('OPENAI_API_KEY'):
         print("❌ Missing environment variables!")
-        print("Usage: AIG_BASE_URL=https://api.aig.deca-dev.com/v1 AIG_API_KEY=your_key python test_curry_mvp.py")
+        print("Set OPENAI_API_KEY in .env, then run python test_customer_mapping.py.")
         sys.exit(1)
     
     # Run the MVP test

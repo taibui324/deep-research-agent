@@ -19,6 +19,7 @@ import {
   AnalysisType,
   MarketResearchRequest,
   ThreeCAnalysisState,
+  AgentPerformanceMetrics,
   ThreeCProgressPhase
 } from './types';
 import { checkForFinalReport } from './utils/handlers';
@@ -98,7 +99,6 @@ function App() {
   // Enhanced 3C Analysis state for agent selection
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [analysisDepth, setAnalysisDepth] = useState<string>('comprehensive');
-  const [agentPerformance, setAgentPerformance] = useState<Record<string, string>>({});
   
   // WebSocket connection status
   const [websocketConnected, setWebsocketConnected] = useState(false);
@@ -248,11 +248,6 @@ function App() {
       'Report Generation': 'report_generation'
     };
 
-    // Update agent performance tracking
-    if (statusData.result?.agent_performance) {
-      setAgentPerformance(statusData.result.agent_performance);
-    }
-
     // Update analysis configuration from server response
     if (statusData.result?.selected_agents) {
       setSelectedAgents(statusData.result.selected_agents);
@@ -276,7 +271,7 @@ function App() {
       setIsResearching(false);
       setStatus({
         step: "Complete",
-        message: "3C Analysis completed successfully"
+        message: statusData.message || "3C Analysis completed"
       });
       setOutput({
         summary: "",
@@ -459,6 +454,22 @@ function App() {
 
     ws.onmessage = (event) => {
       const rawData = JSON.parse(event.data);
+
+      if (rawData.type === "agent_progress" && analysisType === "3c_analysis") {
+        const update = rawData.data;
+        const performance: AgentPerformanceMetrics = {
+          status: update.agent_status === "starting" ? "running" : update.agent_status,
+          progress: update.progress_percentage ?? 0,
+          duration: update.performance_metrics?.duration === undefined
+            ? undefined : update.performance_metrics.duration * 1000,
+          lastError: update.error || undefined,
+        };
+        setThreeCAnalysisState(prev => ({
+          ...prev,
+          agentPerformance: { ...prev.agentPerformance, [update.agent_name]: performance },
+        }));
+        return;
+      }
 
       if (rawData.type === "status_update") {
         const statusData = rawData.data;
@@ -852,7 +863,7 @@ function App() {
     // Capture agent selection data
     setSelectedAgents(formData.selected_agents || []);
     setAnalysisDepth(formData.analysis_depth || 'comprehensive');
-    setAgentPerformance({}); // Reset agent performance
+    setThreeCAnalysisState(prev => ({ ...prev, agentPerformance: {} }));
 
     try {
       const url = `${API_URL}/api/research/3c-analysis`;
@@ -1136,7 +1147,6 @@ function App() {
           websocketConnected={websocketConnected}
           selectedAgents={selectedAgents}
           analysisDepth={analysisDepth}
-          agentPerformance={agentPerformance}
         />
       );
     }
